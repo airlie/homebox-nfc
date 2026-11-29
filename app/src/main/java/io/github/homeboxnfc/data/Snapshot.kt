@@ -35,6 +35,7 @@ data class Snapshot(
         val moves = mutableListOf<Change>()
         for (c in changes) {
             if (c.addTag != null && c.addTag.equals(tagName, ignoreCase = true)) tagged = tagged + c.entityId
+            if (c.removeTag != null && c.removeTag.equals(tagName, ignoreCase = true)) tagged = tagged - c.entityId
             if (c.parentId != null) moves += c
         }
         if (moves.isEmpty()) return copy(taggedIds = tagged)

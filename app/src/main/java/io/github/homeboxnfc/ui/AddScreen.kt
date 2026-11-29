@@ -36,7 +36,11 @@ import io.github.homeboxnfc.nfc.TagBus
 fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
     DisposableEffect(vm) {
         TagBus.handler = vm::onTag
-        onDispose { TagBus.handler = null }
+        vm.screenShown()
+        onDispose {
+            TagBus.handler = null
+            vm.screenGone()
+        }
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -61,6 +65,14 @@ fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
         item {
             SpeakToggle(app, SpeakMode.ADD, "Says each new item's name")
             ToggleRow("Take a photo of each item", "Opens the camera after the tag is written", ui.photo, vm::setPhoto)
+            if (ui.photo) {
+                ToggleRow(
+                    "Make photos smaller",
+                    "Scales them to ${io.github.homeboxnfc.PhotoShrink.MAX_EDGE} px before uploading. Faster on weak Wi-Fi; off uploads the full photo.",
+                    ui.photoSmaller,
+                    vm::setPhotoSmaller,
+                )
+            }
             OutlinedTextField(
                 value = ui.name,
                 onValueChange = vm::setName,

@@ -341,6 +341,7 @@ fun SettingsScreen(activity: Activity, app: HomeboxNfcApplication, openWebLogin:
             SpeakMode.BATCH to ("Batch write" to "The next entry to tag"),
             SpeakMode.INVENTORY to ("Inventory" to "Each location and item as it's scanned"),
             SpeakMode.ADD to ("Add items" to "The name of each new item"),
+            SpeakMode.FIND to ("Find" to "\"Found it\", \"It's in here\" or \"No\""),
             SpeakMode.READ to ("Read tag" to "The entry the tag is for"),
         ).forEach { (mode, text) ->
             ToggleRow(text.first, text.second, mode in speakOn) { app.speaker.setOn(mode, it) }
@@ -396,6 +397,37 @@ fun SettingsScreen(activity: Activity, app: HomeboxNfcApplication, openWebLogin:
 
         Section("About")
         Text("Homebox NFC ${appVersion(activity)}", style = MaterialTheme.typography.bodyLarge)
+        var checkUpdates by remember { mutableStateOf(app.prefs.checkUpdates) }
+        var updateMessage by remember { mutableStateOf<String?>(null) }
+        var checking by remember { mutableStateOf(false) }
+        val update by app.updates.available.collectAsStateWithLifecycle()
+        ToggleRow(
+            "Check for updates",
+            "Once a day, asks GitHub for the latest version. Nothing about you or your Homebox is sent.",
+            checkUpdates,
+        ) {
+            checkUpdates = it
+            app.prefs.checkUpdates = it
+            if (it) app.updates.checkIfDue() else app.updates.turnedOff()
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(enabled = !checking, onClick = {
+                checking = true
+                scope.launch {
+                    updateMessage = app.updates.checkNow()
+                    checking = false
+                }
+            }) { Text("Check now") }
+            if (checking) CircularProgressIndicator(Modifier.padding(4.dp))
+        }
+        updateMessage?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        update?.let { u ->
+            Text("What's new in ${u.version}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+            if (u.notes.isNotBlank()) Text(u.notes.take(1500), style = MaterialTheme.typography.bodyMedium)
+            Button(onClick = {
+                activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(u.url)))
+            }) { Text("Download ${u.version}") }
+        }
         TextButton(onClick = {
             activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(REPO_URL)))
         }) { Text("Source code and releases on GitHub") }

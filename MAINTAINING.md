@@ -29,7 +29,16 @@ the sync count is zero first.
 
 Homebox is pre-1.0 and its API can change between releases (v0.27 replaced items and locations
 with "entities"). The app uses `/v1/entities` (search, tree, get, update, create), tags, custom
-fields, attachments, and API key login. After an upgrade, a quick check:
+fields, attachments, and API key login.
+
+**Automatic check:** `.github/workflows/homebox-check.yml` runs every Monday against the latest
+Homebox demo image. It runs `scripts/homebox-api-check.py`, which makes the same API calls the app
+does and checks the response fields it reads. GitHub emails you if a scheduled run fails, which
+usually means a new Homebox release changed something. You can also run it by hand from the Actions
+tab, with another image tag (e.g. a release candidate). If you change `HomeboxClient.kt` or
+`EntityInfo.kt`, update the script to match.
+
+After upgrading your own Homebox, a quick check on the phone:
 
 - [ ] **Read tag** on an existing tag shows the right name, location and fields.
 - [ ] **Write one tag** writes, and the entry gets the NFC Tagged tag and NFC Tag field.

@@ -26,7 +26,8 @@ data class TagSnapshot(
     /** Android's tech classes for the tag, short names (e.g. "NfcA", "MifareUltralight"). */
     val techs: List<String> = emptyList(),
 ) {
-    val isEmpty: Boolean get() = recordCount == 0
+    /** Nothing on it: no records, or only empty ones (how an erased tag reads). */
+    val isEmpty: Boolean get() = recordCount == 0 || message?.records?.all { it.tnf == NdefRecord.TNF_EMPTY } == true
     fun hasAar(pkg: String) = aarPackages.any { it == pkg }
 }
 
@@ -159,6 +160,16 @@ object NfcTags {
      * Writes [message] and reads it back to confirm it landed. Returns the snapshot read back
      * (or a synthesized one for freshly formatted tags, which can't be re-read in the same tap).
      */
+    /**
+     * Erases [tag]: everything on it is replaced by a single empty record, or by a link to
+     * [replacementUrl] if given. The tag stays formatted and writable.
+     */
+    fun erase(tag: Tag, replacementUrl: String? = null): TagSnapshot = write(
+        tag,
+        if (replacementUrl.isNullOrBlank()) NdefMessage(NdefRecord(NdefRecord.TNF_EMPTY, null, null, null))
+        else NdefMessage(NdefRecord.createUri(replacementUrl.trim())),
+    )
+
     fun write(tag: Tag, message: NdefMessage): TagSnapshot {
         val uid = uid(tag)
         val size = message.byteArrayLength

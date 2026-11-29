@@ -50,6 +50,8 @@ data class InventoryUi(
     val found: Set<String> = emptySet(),
     val log: List<InvEntry> = emptyList(),
     val nestOffer: NestOffer? = null,
+    /** Text report of the last finished location, offered for sharing until the next location is picked. */
+    val finishedReport: String? = null,
     val message: String? = null,
     val messageKind: MessageKind = MessageKind.INFO,
 ) {
@@ -113,7 +115,10 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
         val s = _ui.value
         val loc = s.current ?: return
         _ui.update {
-            it.copy(current = null, picking = true, found = emptySet(), expected = emptyList(), log = emptyList(), nestOffer = null)
+            it.copy(
+                current = null, picking = true, found = emptySet(), expected = emptyList(), log = emptyList(), nestOffer = null,
+                finishedReport = report(s),
+            )
         }
         val missing = s.missing.size
         say(
@@ -121,6 +126,22 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
                 (if (missing > 0) ", $missing not seen." else "."),
             MessageKind.SUCCESS,
         )
+    }
+
+    /** A plain-text report of the current location: what was found, and what wasn't seen. */
+    fun report(s: InventoryUi = _ui.value): String? {
+        val loc = s.current ?: return null
+        return buildString {
+            appendLine("Inventory of ${loc.path}, ${LocalDate.now()}")
+            appendLine("Found ${s.foundExpectedCount} of ${s.expected.size} tagged items expected here.")
+            val missing = s.missing.map { it.name }.sortedWith(NaturalOrder)
+            if (missing.isEmpty()) {
+                appendLine("Nothing missing.")
+            } else {
+                appendLine("Not seen:")
+                missing.forEach { appendLine("- $it") }
+            }
+        }.trimEnd()
     }
 
     fun pickLocation(option: LocationOption) {
@@ -138,6 +159,7 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 current = loc,
                 picking = false,
+                finishedReport = null,
                 found = emptySet(),
                 expected = expectedFor(store.view.value, loc, it.acceptSubLocations),
                 nestOffer = if (viaScan && prev != null) NestOffer(child = loc, parent = prev) else null,
@@ -207,17 +229,29 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun processItem(view: WorkingView, id: String, node: TreeNode?, uid: String, loc: InvLocation) {
         val index = view.index
-        val name = node?.name ?: "Unknown item"
+        // Not in the saved data (added in Homebox since the last refresh): ask Homebox where it is,
+        // rather than guess. Without an answer, it's checked but never moved.
+        val live = if (node == null) {
+            try {
+                app.homebox.entityInfo(id)
+            } catch (e: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+        val name = node?.name ?: live?.name ?: "Unknown item"
         val today = LocalDate.now().toString()
-        val where = node?.let { index.locationOf(id) }
-        val inPlace = where != null &&
+        val where = if (node != null) index.locationOf(id) else live?.locationId
+        val unknown = node == null && live == null
+        val inPlace = unknown || where != null &&
             (where == loc.id || (_ui.value.acceptSubLocations && index.isWithin(where, loc.id)))
 
         val tagName = prefs.nfcTagName.trim().ifBlank { null }
         val addTag = tagName?.takeIf { id !in view.taggedIds }
         val verified = prefs.verifiedFieldName.trim().ifBlank { null }
         val nfcField = prefs.nfcFieldName.trim().ifBlank { null }
-        val oldParent = index.parentOf(id)
+        val oldParent = index.parentOf(id) ?: live?.parentId
 
         val extras = buildList { if (addTag != null) add("added $addTag") }
         val extraText = if (extras.isEmpty()) "" else " · " + extras.joinToString(", ")
@@ -237,17 +271,28 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
 
         if (inPlace) {
             app.feedback.success()
-            val here = if (where == loc.id) "here" else "in ${index[where!!]?.name}"
-            log(InvEntry(keys.incrementAndGet(), "✓ $name", "Verified $here$extraText", InvOutcome.VERIFIED))
-            say("✓ $name", MessageKind.SUCCESS)
+            if (unknown) {
+                log(
+                    InvEntry(
+                        keys.incrementAndGet(), "✓ $name",
+                        "Checked, but not in the saved data and Homebox can't be reached, so not moved$extraText",
+                        InvOutcome.VERIFIED,
+                    )
+                )
+                say("✓ Checked. It isn't in the saved data, so it wasn't moved. Refresh and scan it again to move it here.", MessageKind.WARNING)
+            } else {
+                val here = if (where == loc.id) "here" else "in ${index[where!!]?.name ?: live?.locationName ?: "a sub-location"}"
+                log(InvEntry(keys.incrementAndGet(), "✓ $name", "Verified $here$extraText", InvOutcome.VERIFIED))
+                say("✓ $name", MessageKind.SUCCESS)
+            }
         } else {
             app.feedback.warning()
             val from = when {
-                node == null -> "somewhere not in the saved data"
+                node == null -> live?.locationName ?: live?.parentName ?: "somewhere not in the saved data"
                 oldParent == null -> "no location"
                 else -> index.pathOf(oldParent)
             }
-            val undo = oldParent?.let { UndoMove(id, name, it, index[it]?.name ?: "previous place") }
+            val undo = oldParent?.let { UndoMove(id, name, it, index[it]?.name ?: live?.parentName ?: "previous place") }
             log(InvEntry(keys.incrementAndGet(), "Moved $name", "From $from$extraText", InvOutcome.MOVED, undo))
             say("Moved $name here from $from", MessageKind.WARNING)
         }

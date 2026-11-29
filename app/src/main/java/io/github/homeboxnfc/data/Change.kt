@@ -25,9 +25,25 @@ data class Change(
     val setFields: Map<String, String> = emptyMap(),
     /** Custom text fields to set only if they're currently empty. */
     val setFieldsIfEmpty: Map<String, String> = emptyMap(),
+    /** Remove this Homebox tag (by name), e.g. NFC Tagged after the tag was erased. */
+    val removeTag: String? = null,
+    /** Custom fields to delete, but only while they still hold the given value (e.g. this tag's UID). */
+    val clearFieldsIf: Map<String, String> = emptyMap(),
+    /** Put this at the start of the name, unless it's already there. */
+    val namePrefix: String? = null,
+    /** Archive the entry (Homebox hides archived items from its lists). */
+    val archive: Boolean = false,
+    /** Record it as sold/given away: Sold to, and Sold date (yyyy-mm-dd). */
+    val soldTo: String? = null,
+    val soldDate: String? = null,
     /** Set when Homebox refused the change; it stays here until retried or discarded. */
     val error: String? = null,
 ) {
+    /** Whether sending this would change anything. */
+    val isEmpty: Boolean
+        get() = parentId == null && addTag == null && setFields.isEmpty() && setFieldsIfEmpty.isEmpty() &&
+            removeTag == null && clearFieldsIf.isEmpty() && namePrefix == null && !archive && soldTo == null
+
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("server", server)
@@ -39,6 +55,12 @@ data class Change(
         .putOpt("addTag", addTag)
         .put("setFields", JSONObject(setFields as Map<*, *>))
         .put("setFieldsIfEmpty", JSONObject(setFieldsIfEmpty as Map<*, *>))
+        .putOpt("removeTag", removeTag)
+        .put("clearFieldsIf", JSONObject(clearFieldsIf as Map<*, *>))
+        .putOpt("namePrefix", namePrefix)
+        .put("archive", archive)
+        .putOpt("soldTo", soldTo)
+        .putOpt("soldDate", soldDate)
         .putOpt("error", error)
 
     companion object {
@@ -53,6 +75,12 @@ data class Change(
             addTag = o.optString("addTag").ifBlank { null },
             setFields = o.optJSONObject("setFields").toStringMap(),
             setFieldsIfEmpty = o.optJSONObject("setFieldsIfEmpty").toStringMap(),
+            removeTag = o.optString("removeTag").ifBlank { null },
+            clearFieldsIf = o.optJSONObject("clearFieldsIf").toStringMap(),
+            namePrefix = o.optString("namePrefix").ifEmpty { null },
+            archive = o.optBoolean("archive"),
+            soldTo = o.optString("soldTo").ifBlank { null },
+            soldDate = o.optString("soldDate").ifBlank { null },
             error = o.optString("error").ifBlank { null },
         )
 

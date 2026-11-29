@@ -13,8 +13,10 @@ An Android app for putting [Homebox](https://github.com/sysadminsmedia/homebox) 
 - **Add items**: for things that aren't in Homebox yet. Pick a location (or scan its tag), then tap
   blank tags: each one creates a new item there and gets written with its link. Type a name first,
   or leave it empty for a short automatic one like "Item 3f9c" to rename later. Tap one tag to add
-  one item, or keep going for a batch. A switch opens the camera after each tag, and the photo is
-  added to the item in Homebox. This mode needs a connection, since Homebox gives each new item its ID.
+  one item, or keep going for a batch. A switch opens the camera after each tag (once the tag is
+  away from the phone), and the photo is added to the item in Homebox. Another switch, off by
+  default, scales photos to 2000 px before uploading, which is much quicker on weak Wi-Fi. This mode
+  needs a connection, since Homebox gives each new item its ID.
 - **Inventory**: scan a location tag (or pick a location), then scan item tags. Items Homebox already
   has at that location are marked verified. Items it had somewhere else are moved here, with an Undo
   button. Each scanned item gets today's date in a **Location verified** field, plus the NFC tag and
@@ -22,7 +24,11 @@ An Android app for putting [Homebox](https://github.com/sysadminsmedia/homebox) 
   haven't scanned. If you scan another location tag (say a box set up as a location), you can switch
   to it or put that box inside the previous location. A switch ("Fix tags as they're scanned", on by
   default) does what Fix tag does to each tag scanned. **Finish** sums up the location (found and not
-  seen) and clears it, ready for the next one.
+  seen) and clears it, ready for the next one. **Share** sends that report (or the current one) as
+  text, e.g. to email or a note.
+- **Find**: search for an item, then tap tags until the phone says **Found it**. Tapping a box or
+  location that holds it says **It's in here**, anything else says **No**. Read aloud if
+  you like, so you can keep your eyes on the shelves. Tags are only read, never changed.
 - **Read tag**: tap any tag to see what it holds. For a Homebox tag, that's the entry's name, where
   it is, and its **NFC Tag** and **Location verified** fields (from Homebox if it's reachable,
   otherwise from the saved data). For anything else, a plain list of the tag's records, its type and
@@ -31,6 +37,15 @@ An Android app for putting [Homebox](https://github.com/sysadminsmedia/homebox) 
 - **Fix tag**: tap tags to bring them up to date in one go: an old Homebox address is switched to the
   current one and the Android Application Record (AAR) is added if it's missing. Everything else
   on the tag is kept.
+- **Erase tags**: for giving tagged containers away. Switch on "Erase tags I tap" (it turns itself
+  off when you leave the screen), then every tag you tap is wiped, Homebox tag or not. Optionally
+  write a link instead of leaving it empty (this app's GitHub page by default). For tags that were for
+  a Homebox entry, you can also, in any combination: unmark it as tagged (on by default: removes the
+  **NFC Tagged** tag and clears **NFC Tag** if it still names that tag), record it as given away
+  (Homebox's Sold to and Sold date), add a Homebox tag, add a prefix to its name, or archive it.
+  **Share list** sends the list of what was erased.
+
+Long-press the app icon for shortcuts straight to Inventory, Batch write, Add items or Find.
 
 ## Screenshots
 
@@ -150,6 +165,11 @@ You can also paste an API key you created yourself.
 ## Installing
 
 Download the APK from [Releases](../../releases) (or from the latest Actions run) and sideload it.
+
+Once a day the app asks GitHub for the latest release. When there's a newer one, the home screen
+shows a card with a **Download** button that opens the release page. Nothing about you or your
+Homebox is sent. Turn it off with **Check for updates** in Settings, under About, where **Check now**
+and the release notes are too.
 
 ## Building
 

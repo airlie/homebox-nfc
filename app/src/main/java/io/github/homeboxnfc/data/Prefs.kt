@@ -60,19 +60,44 @@ class Prefs(context: Context) {
     /** Inventory: fix tags as they are scanned (same as Fix tag). */
     var inventoryFixTags by bool("inventoryFixTags", true)
 
+    // Erase tags: what to write instead, and what to do in Homebox for entries whose tags are erased.
+    var eraseReplace by bool("eraseReplace", false)
+    var eraseReplaceUrl by string("eraseReplaceUrl", "https://github.com/airlie/homebox-nfc")
+    var eraseUnmark by bool("eraseUnmark", true)
+    var eraseSold by bool("eraseSold", false)
+    var eraseSoldTo by string("eraseSoldTo", "Donated")
+    var eraseAddTag by bool("eraseAddTag", false)
+    var eraseTagName by string("eraseTagName", "Given away")
+    var erasePrefix by bool("erasePrefix", false)
+    var erasePrefixText by string("erasePrefixText", "[Given away] ")
+    var eraseArchive by bool("eraseArchive", false)
+
     /** Add: take a photo of each new item. */
     var addPhoto by bool("addPhoto", false)
+
+    /** Add: shrink photos to about 2000 px before uploading (off: upload the camera's full photo). */
+    var addPhotoSmaller by bool("addPhotoSmaller", false)
 
     // Reading names aloud: a switch per screen, plus how names get shortened.
     var speakBatch by bool("speakBatch", false)
     var speakInventory by bool("speakInventory", false)
     var speakRead by bool("speakRead", false)
     var speakAdd by bool("speakAdd", false)
+    var speakFind by bool("speakFind", false)
     var speakStopAtSymbol by bool("speakStopAtSymbol", true)
     var speakSkipWords by string("speakSkipWords", "item, box, bin, tote, crate, bag")
     var speakMaxChars by int("speakMaxChars", 20)
     /** Extra loudness for speech, in dB on top of the media volume (0 = none). */
     var speakBoostDb by int("speakBoostDb", 9)
+
+    // Checking GitHub for a newer version (the app isn't in an app store).
+    var checkUpdates by bool("checkUpdates", true)
+    var updateLastCheck by long("updateLastCheck", 0L)
+    var updateLatestVersion by string("updateLatestVersion", "")
+    var updateLatestUrl by string("updateLatestUrl", "")
+    var updateLatestNotes by string("updateLatestNotes", "")
+    /** A version the user chose "Not now" for: the home screen card stays hidden for it. */
+    var updateDismissed by string("updateDismissed", "")
 
     /** Keep the screen in portrait instead of following the phone's rotation. */
     var lockPortrait by bool("lockPortrait", true)
@@ -95,6 +120,13 @@ class Prefs(context: Context) {
         override fun getValue(thisRef: Any?, property: KProperty<*>): Int = sp.getInt(key, default)
         override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
             sp.edit().putInt(key, value).apply()
+        }
+    }
+
+    private fun long(key: String, default: Long) = object : ReadWriteProperty<Any?, Long> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>): Long = sp.getLong(key, default)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Long) {
+            sp.edit().putLong(key, value).apply()
         }
     }
 

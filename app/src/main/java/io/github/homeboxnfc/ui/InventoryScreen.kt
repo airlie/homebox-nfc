@@ -39,13 +39,19 @@ fun InventoryScreen(app: HomeboxNfcApplication, vm: InventoryViewModel = viewMod
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
     var showMissing by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val current = ui.current
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { ui.message?.let { MessageCard(it, ui.messageKind) } }
+        item {
+            ui.message?.let { MessageCard(it, ui.messageKind) }
+            ui.finishedReport?.let { report ->
+                OutlinedButton(onClick = { shareText(context, report) }) { Text("Share this report") }
+            }
+        }
 
         ui.nestOffer?.let { offer ->
             item {
@@ -91,6 +97,7 @@ fun InventoryScreen(app: HomeboxNfcApplication, vm: InventoryViewModel = viewMod
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                TextButton(onClick = { vm.report()?.let { shareText(context, it) } }) { Text("Share") }
                 if (ui.missing.isNotEmpty()) {
                     TextButton(onClick = { showMissing = !showMissing }) {
                         Text(if (showMissing) "Hide missing" else "Show ${ui.missing.size} missing")
@@ -133,4 +140,13 @@ private fun LogRow(entry: InvEntry, onUndo: () -> Unit) {
             if (entry.undo != null && !entry.undone) TextButton(onClick = onUndo) { Text("Undo") }
         }
     }
+}
+
+/** Opens Android's share sheet with [text] (email, messages, notes, …). */
+internal fun shareText(context: android.content.Context, text: String) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    runCatching { context.startActivity(android.content.Intent.createChooser(send, null)) }
 }

@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -39,6 +41,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -66,8 +69,10 @@ enum class Screen(val title: String) {
     ADD("Add items"),
     BATCH("Batch write"),
     INVENTORY("Inventory"),
+    FIND("Find"),
     READ("Read tag"),
     FIX("Fix tag"),
+    ERASE("Erase tags"),
     SYNC("Sync"),
     SETTINGS("Settings"),
     WEB_LOGIN("Sign in"),
@@ -75,11 +80,19 @@ enum class Screen(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun App(activity: ComponentActivity, nfcAdapter: NfcAdapter?) {
+fun App(activity: ComponentActivity, nfcAdapter: NfcAdapter?, openRequest: kotlinx.coroutines.flow.MutableStateFlow<String?>? = null) {
     val app = activity.application as HomeboxNfcApplication
     var screen by rememberSaveable { mutableStateOf(Screen.HOME) }
     val goBack = { screen = if (screen == Screen.WEB_LOGIN) Screen.SETTINGS else Screen.HOME }
     BackHandler(enabled = screen != Screen.HOME) { goBack() }
+
+    // Home-screen shortcuts (long-press the app icon) ask for a screen by name.
+    val requested = openRequest?.collectAsStateWithLifecycle()?.value
+    LaunchedEffect(requested) {
+        val target = Screen.entries.firstOrNull { it.name == requested } ?: return@LaunchedEffect
+        screen = target
+        openRequest?.value = null
+    }
 
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
@@ -125,8 +138,10 @@ fun App(activity: ComponentActivity, nfcAdapter: NfcAdapter?) {
                         Screen.ADD -> AddScreen(app)
                         Screen.BATCH -> BatchScreen(app)
                         Screen.INVENTORY -> InventoryScreen(app)
+                        Screen.FIND -> FindScreen(app)
                         Screen.READ -> ReadTagScreen(app)
                         Screen.FIX -> ReadTagScreen(app, fix = true)
+                        Screen.ERASE -> EraseScreen(app)
                         Screen.SYNC -> SyncScreen(app) { screen = Screen.SETTINGS }
                         Screen.SETTINGS -> SettingsScreen(activity, app) { screen = Screen.WEB_LOGIN }
                         Screen.WEB_LOGIN -> WebLoginScreen(app) { screen = Screen.SETTINGS }
@@ -188,9 +203,13 @@ private fun HomeScreen(app: HomeboxNfcApplication, navigate: (Screen) -> Unit) {
     val session = remember { BatchSession.fromJson(app.prefs.batchSessionJson) }
     val configured = app.prefs.serverUrl.isNotBlank() && app.homebox.hasToken
     // Opening the app is the moment to grab fresh data before heading somewhere without signal.
-    LaunchedEffect(Unit) { app.store.refreshIfOlderThan(60_000) }
+    LaunchedEffect(Unit) {
+        app.store.refreshIfOlderThan(60_000)
+        app.updates.checkIfDue()
+    }
 
     Column(Modifier.verticalScroll(rememberScrollState())) {
+        UpdateCard(app)
         if (!configured) {
             Card(
                 Modifier.fillMaxWidth().padding(16.dp).clickable { navigate(Screen.SETTINGS) },
@@ -220,11 +239,17 @@ private fun HomeScreen(app: HomeboxNfcApplication, navigate: (Screen) -> Unit) {
             "Inventory",
             "Scan a location, then items. Items are verified, or moved here if Homebox had them elsewhere.",
         ) { navigate(Screen.INVENTORY) }
+        MenuItem(Icons.Filled.LocationOn, "Find", "Pick an item, then tap tags until the phone says you've found it.") {
+            navigate(Screen.FIND)
+        }
         MenuItem(Icons.Filled.Search, "Read tag", "See what a tag holds and what it's for. Doesn't change the tag.") {
             navigate(Screen.READ)
         }
         MenuItem(Icons.Filled.Build, "Fix tag", "Update an old Homebox address and add the app record, keeping the rest of the tag.") {
             navigate(Screen.FIX)
+        }
+        MenuItem(Icons.Filled.Delete, "Erase tags", "Wipe tags before giving containers away, and optionally mark them in Homebox.") {
+            navigate(Screen.ERASE)
         }
         if (configured) {
             Column(Modifier.padding(horizontal = 16.dp)) {
@@ -246,6 +271,34 @@ private fun HomeScreen(app: HomeboxNfcApplication, navigate: (Screen) -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(16.dp),
         )
+    }
+}
+
+/** "Version 0.6.0 is available", with Download (the release page) and Not now. */
+@Composable
+private fun UpdateCard(app: HomeboxNfcApplication) {
+    val update by app.updates.available.collectAsStateWithLifecycle()
+    var dismissed by remember { mutableStateOf(app.prefs.updateDismissed) }
+    val u = update ?: return
+    if (!app.prefs.checkUpdates || u.version == dismissed) return
+    val context = LocalContext.current
+    Card(
+        Modifier.fillMaxWidth().padding(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Version ${u.version} is available", style = MaterialTheme.typography.titleMedium)
+            Text("You have ${appVersion(context)}. What's new is in Settings, under About.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                Button(onClick = {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(u.url)))
+                }) { Text("Download") }
+                TextButton(onClick = {
+                    app.prefs.updateDismissed = u.version
+                    dismissed = u.version
+                }) { Text("Not now") }
+            }
+        }
     }
 }
 

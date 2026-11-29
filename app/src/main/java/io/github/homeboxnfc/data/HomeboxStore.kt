@@ -83,7 +83,28 @@ class HomeboxStore(
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
     init {
+        adoptMovedChanges()
         recompute()
+    }
+
+    /**
+     * Homebox moved to a new address (the old one is under Previous addresses): changes queued
+     * against the old address are for the same Homebox, so they follow it instead of failing.
+     */
+    private fun adoptMovedChanges() {
+        val base = homebox.baseUrl
+        if (base.isBlank()) return
+        val previous = prefs.previousBases
+        synchronized(lock) {
+            val moved = _outbox.value.map { c ->
+                if (!c.server.equals(base, ignoreCase = true) && previous.any { it.equals(c.server, ignoreCase = true) }) c.copy(server = base)
+                else c
+            }
+            if (moved != _outbox.value) {
+                _outbox.value = moved
+                saveOutboxLocked()
+            }
+        }
     }
 
     val hasPending: Boolean get() = _outbox.value.any { it.error == null }
@@ -98,6 +119,12 @@ class HomeboxStore(
         addTag: String? = null,
         setFields: Map<String, String> = emptyMap(),
         setFieldsIfEmpty: Map<String, String> = emptyMap(),
+        removeTag: String? = null,
+        clearFieldsIf: Map<String, String> = emptyMap(),
+        namePrefix: String? = null,
+        archive: Boolean = false,
+        soldTo: String? = null,
+        soldDate: String? = null,
     ) = Change(
         id = ids.incrementAndGet(),
         server = homebox.baseUrl,
@@ -109,11 +136,17 @@ class HomeboxStore(
         addTag = addTag?.trim()?.ifBlank { null },
         setFields = setFields.filterKeys { it.isNotBlank() },
         setFieldsIfEmpty = setFieldsIfEmpty.filterKeys { it.isNotBlank() },
+        removeTag = removeTag?.trim()?.ifBlank { null },
+        clearFieldsIf = clearFieldsIf.filterKeys { it.isNotBlank() },
+        namePrefix = namePrefix?.ifBlank { null },
+        archive = archive,
+        soldTo = soldTo?.trim()?.ifBlank { null },
+        soldDate = soldDate,
     )
 
     /** Queues [change] (if it does anything) and tries to send it right away. */
     fun enqueue(change: Change) {
-        if (change.parentId == null && change.addTag == null && change.setFields.isEmpty() && change.setFieldsIfEmpty.isEmpty()) return
+        if (change.isEmpty) return
         synchronized(lock) {
             _outbox.value = _outbox.value + change
             saveOutboxLocked()
@@ -140,6 +173,7 @@ class HomeboxStore(
 
     /** Call when leaving Settings: the server address or NFC tag name may have changed. */
     fun onSettingsChanged() {
+        adoptMovedChanges()
         recompute()
         if (_view.value == null) refreshIfOlderThan(0)
         if (hasPending) syncSoon()
@@ -207,6 +241,7 @@ class HomeboxStore(
     }
 
     private fun pushLocked(fromWorker: Boolean): SyncOutcome {
+        adoptMovedChanges()
         val tagIds = HashMap<String, String>()
         try {
             while (true) {
@@ -245,15 +280,30 @@ class HomeboxStore(
 
     private fun send(c: Change, tagIds: MutableMap<String, String>) {
         val info = homebox.entityInfo(c.entityId)
-        val tagId = c.addTag?.let { name -> tagIds.getOrPut(name.lowercase()) { homebox.ensureTag(name) } }
-        val newTags = if (tagId != null && tagId !in info.tagIds) info.tagIds + tagId else null
+        val addId = c.addTag?.let { name -> tagIds.getOrPut(name.lowercase()) { homebox.ensureTag(name) } }
+        // Removing a tag that doesn't exist in Homebox is nothing to do, so don't create it.
+        val removeId = c.removeTag?.let { homebox.findTag(it) }
+        var tags = info.tagIds
+        if (addId != null && addId !in tags) tags = tags + addId
+        if (removeId != null) tags = tags - removeId
+        val newTags = tags.takeIf { it != info.tagIds }
         val move = c.parentId?.takeIf { it != info.parentId }
         if (move != null || newTags != null) homebox.patch(c.entityId, parentId = move, tagIds = newTags)
 
         val fields = LinkedHashMap<String, String>()
         for ((k, v) in c.setFieldsIfEmpty) if (info.field(k).isNullOrBlank()) fields[k] = v
         for ((k, v) in c.setFields) if (info.field(k) != v) fields[k] = v
-        homebox.setTextFields(c.entityId, fields)
+        val clear = c.clearFieldsIf.filter { (k, v) -> info.field(k)?.equals(v, ignoreCase = true) == true }.keys
+        val name = c.namePrefix?.takeIf { !info.name.startsWith(it) }?.let { it + info.name }
+        homebox.update(
+            c.entityId,
+            setFields = fields,
+            clearFields = clear,
+            name = name,
+            archive = c.archive,
+            soldTo = c.soldTo,
+            soldDate = c.soldDate,
+        )
     }
 
     /** Homebox accepted [c]: drop it from the outbox and fold it into the saved data. */

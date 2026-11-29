@@ -208,6 +208,22 @@ class HomeboxClient(
         call("POST", "/entities", JSONObject().put("name", name).put("parentId", parentId))
     ).getString("id")
 
+    /**
+     * An entry directly inside [parentId] called [name] that isn't in [known] (the saved data),
+     * i.e. one created since. Used to tell whether a create whose reply was lost went through.
+     */
+    fun newChildNamed(parentId: String, name: String, known: io.github.homeboxnfc.ui.TreeIndex?): String? {
+        fun find(nodes: List<TreeNode>): TreeNode? {
+            for (n in nodes) {
+                if (n.id == parentId) return n
+                find(n.children)?.let { return it }
+            }
+            return null
+        }
+        val parent = find(tree()) ?: return null
+        return parent.children.firstOrNull { it.name == name && known?.get(it.id) == null }?.id
+    }
+
     /** Uploads a JPEG as the entry's primary photo. */
     fun uploadPhoto(id: String, file: java.io.File) {
         val body = okhttp3.MultipartBody.Builder()
@@ -221,9 +237,38 @@ class HomeboxClient(
     }
 
     /** Sets custom text fields (adding them if missing) while preserving everything else. */
-    fun setTextFields(id: String, values: Map<String, String>) {
-        if (values.isEmpty()) return
-        call("PUT", "/entities/${enc(id)}", toUpdate(getEntity(id), values))
+    fun setTextFields(id: String, values: Map<String, String>) = update(id, setFields = values)
+
+    /**
+     * One full update (PUT) that keeps everything not mentioned: custom text fields to set or
+     * delete, and optionally a new name, archiving, and Sold to / Sold date. Does nothing if
+     * there's nothing to change.
+     */
+    fun update(
+        id: String,
+        setFields: Map<String, String> = emptyMap(),
+        clearFields: Collection<String> = emptyList(),
+        name: String? = null,
+        archive: Boolean = false,
+        soldTo: String? = null,
+        soldDate: String? = null,
+    ) {
+        if (setFields.isEmpty() && clearFields.isEmpty() && name == null && !archive && soldTo == null) return
+        val u = toUpdate(getEntity(id), setFields)
+        if (clearFields.isNotEmpty()) {
+            val kept = JSONArray()
+            val fields = u.getJSONArray("fields")
+            for (i in 0 until fields.length()) {
+                val f = fields.getJSONObject(i)
+                if (clearFields.none { it.equals(f.optString("name"), ignoreCase = true) }) kept.put(f)
+            }
+            u.put("fields", kept)
+        }
+        name?.let { u.put("name", it) }
+        if (archive) u.put("archived", true)
+        soldTo?.let { u.put("soldTo", it) }
+        soldDate?.let { u.put("soldDate", it + "T00:00:00Z") }
+        call("PUT", "/entities/${enc(id)}", u)
     }
 
     /**

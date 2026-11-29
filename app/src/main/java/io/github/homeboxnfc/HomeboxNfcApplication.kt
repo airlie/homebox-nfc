@@ -6,6 +6,7 @@ import android.net.Network
 import io.github.homeboxnfc.data.HomeboxStore
 import io.github.homeboxnfc.data.Prefs
 import io.github.homeboxnfc.data.SecretStore
+import io.github.homeboxnfc.data.UpdateChecker
 import io.github.homeboxnfc.homebox.HomeboxClient
 
 class HomeboxNfcApplication : Application() {
@@ -21,6 +22,8 @@ class HomeboxNfcApplication : Application() {
         private set
     lateinit var feedback: Feedback
         private set
+    lateinit var updates: UpdateChecker
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -30,6 +33,7 @@ class HomeboxNfcApplication : Application() {
         store = HomeboxStore(this, prefs, homebox)
         feedback = Feedback(this)
         speaker = Speaker(this, prefs)
+        updates = UpdateChecker(this, prefs)
 
         // While the app is running, send queued changes as soon as a network shows up.
         // (When it isn't running, SyncWorker takes care of it.)

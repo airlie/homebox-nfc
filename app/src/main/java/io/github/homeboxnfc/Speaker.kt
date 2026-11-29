@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 /** Screens that can read names aloud, each switched on or off separately. */
-enum class SpeakMode { BATCH, INVENTORY, READ, ADD }
+enum class SpeakMode { BATCH, INVENTORY, READ, ADD, FIND }
 
 /**
  * Reads entry names aloud, shortened to the part that helps you find the thing
@@ -34,6 +34,7 @@ class Speaker(private val context: Context, private val prefs: Prefs) {
             if (prefs.speakInventory) add(SpeakMode.INVENTORY)
             if (prefs.speakRead) add(SpeakMode.READ)
             if (prefs.speakAdd) add(SpeakMode.ADD)
+            if (prefs.speakFind) add(SpeakMode.FIND)
         }
     )
     val enabled: StateFlow<Set<SpeakMode>> = _enabled.asStateFlow()
@@ -46,6 +47,7 @@ class Speaker(private val context: Context, private val prefs: Prefs) {
             SpeakMode.INVENTORY -> prefs.speakInventory = on
             SpeakMode.READ -> prefs.speakRead = on
             SpeakMode.ADD -> prefs.speakAdd = on
+            SpeakMode.FIND -> prefs.speakFind = on
         }
         _enabled.value = if (on) _enabled.value + mode else _enabled.value - mode
         if (on) main.post { engine() }

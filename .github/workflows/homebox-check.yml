@@ -1,0 +1,52 @@
+name: Homebox API check
+
+# Runs the app's Homebox API calls against the latest Homebox demo image, so a Homebox release
+# that changes the API shows up here (GitHub emails you when a scheduled run fails) before you
+# upgrade your own server. See scripts/homebox-api-check.py.
+on:
+  schedule:
+    - cron: "17 7 * * 1" # Mondays, 07:17 UTC
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Homebox image to test"
+        default: "ghcr.io/sysadminsmedia/homebox:latest"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/homebox-api-check.py"
+      - "app/src/main/java/io/github/homeboxnfc/homebox/**"
+      - ".github/workflows/homebox-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ${{ inputs.image || 'ghcr.io/sysadminsmedia/homebox:latest' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start the Homebox demo
+        run: |
+          docker run -d --name homebox -p 7745:7745 \
+            -e HBOX_DEMO=true \
+            -e HBOX_AUTH_API_KEY_PEPPER="$(openssl rand -base64 48)" \
+            "$IMAGE"
+          for i in $(seq 1 60); do
+            curl -fs http://localhost:7745/api/v1/status >/dev/null && break
+            sleep 2
+          done
+          # Demo data is created just after the server starts.
+          sleep 5
+          curl -fs http://localhost:7745/api/v1/status || { docker logs homebox; exit 1; }
+
+      - name: Run the API check
+        run: python3 scripts/homebox-api-check.py http://localhost:7745
+
+      - name: Homebox log (on failure)
+        if: failure()
+        run: docker logs homebox | tail -100

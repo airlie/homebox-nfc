@@ -42,6 +42,8 @@ data class AddUi(
     /** Name for the next item. Blank = automatic ("Item 3f9c"). */
     val name: String = "",
     val photo: Boolean = false,
+    /** Shrink photos before uploading. */
+    val photoSmaller: Boolean = false,
     val added: List<AddedItem> = emptyList(),
     val photoRequest: PhotoRequest? = null,
     val message: String? = null,
@@ -62,11 +64,23 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
     private val writer = TagWriter(app)
     private val keys = AtomicLong()
 
-    /** Created in Homebox, but its tag write failed: the next tap writes this instead of creating another. */
-    @Volatile private var unwritten: Pair<String, String>? = null
+    /** An item Homebox has (or may have) that has no tag yet. */
+    private data class Pending(val id: String?, val name: String, val loc: InvLocation)
+
+    /**
+     * Created in Homebox, but its tag write failed: the next tap writes this instead of creating
+     * another, in the location it was created in.
+     */
+    @Volatile private var unwritten: Pending? = null
+
+    /**
+     * Creating it failed with a network error, but Homebox may have saved it and only the reply
+     * was lost. The next tap looks for it before creating another.
+     */
+    @Volatile private var maybeCreated: Pending? = null
     @Volatile private var armedOverwriteUid: String? = null
 
-    private val _ui = MutableStateFlow(AddUi(photo = prefs.addPhoto))
+    private val _ui = MutableStateFlow(AddUi(photo = prefs.addPhoto, photoSmaller = prefs.addPhotoSmaller))
     val ui: StateFlow<AddUi> = _ui.asStateFlow()
 
     init {
@@ -90,6 +104,11 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
     fun setPhoto(on: Boolean) {
         prefs.addPhoto = on
         _ui.update { it.copy(photo = on) }
+    }
+
+    fun setPhotoSmaller(on: Boolean) {
+        prefs.addPhotoSmaller = on
+        _ui.update { it.copy(photoSmaller = on) }
     }
 
     /** Called on the NFC thread. */
@@ -134,30 +153,46 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
         armedOverwriteUid = null
 
         // Create the item, unless the last one is still waiting for its tag.
-        val (id, name) = unwritten ?: run {
+        val pending = unwritten ?: run {
+            maybeCreated?.let { lost ->
+                // Did the last create go through after all? Adopt it rather than making a duplicate.
+                val found = try {
+                    app.homebox.newChildNamed(lost.loc.id, lost.name, known = view?.index)
+                } catch (e: HomeboxException) {
+                    app.feedback.error()
+                    say("Adding needs a connection to Homebox. ${e.message}", MessageKind.ERROR)
+                    return
+                }
+                maybeCreated = null
+                if (found != null) return@run Pending(found, lost.name, lost.loc).also { unwritten = it }
+            }
             val name = _ui.value.name.trim().ifBlank { autoName(uid, view?.index) }
             val id = try {
                 app.homebox.createItem(name, loc.id)
             } catch (e: HomeboxException) {
                 app.feedback.error()
-                say(
-                    if (e.kind == HomeboxException.Kind.NETWORK) "Adding needs a connection to Homebox. ${e.message}"
-                    else "Couldn't add the item: ${e.message}",
-                    MessageKind.ERROR,
-                )
+                if (e.kind == HomeboxException.Kind.NETWORK) {
+                    maybeCreated = Pending(null, name, loc)
+                    say("Adding needs a connection to Homebox. ${e.message}", MessageKind.ERROR)
+                } else {
+                    say("Couldn't add the item: ${e.message}", MessageKind.ERROR)
+                }
                 return
             }
-            (id to name).also { unwritten = it }
+            Pending(id, name, loc).also { unwritten = it }
         }
+        val id = pending.id!!
+        val name = pending.name
+        val itemLoc = pending.loc
 
         when (val r = writer.write(tag, id, isLocation = false, name = name, force = true)) {
             is TagWriter.Result.Written -> {
                 unwritten = null
-                writer.queueMark(id, name, r.uid, parentId = loc.id)
+                writer.queueMark(id, name, r.uid, parentId = itemLoc.id)
                 app.feedback.success()
                 val key = keys.incrementAndGet()
                 val takePhoto = _ui.value.photo
-                val item = AddedItem(key, id, name, loc.name, if (takePhoto) PhotoState.TAKING else PhotoState.NONE)
+                val item = AddedItem(key, id, name, itemLoc.name, if (takePhoto) PhotoState.TAKING else PhotoState.NONE)
                 _ui.update {
                     it.copy(
                         name = "",
@@ -166,7 +201,7 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 app.speaker.speak(SpeakMode.ADD, name)
                 say(
-                    "✓ Added $name to ${loc.name}." +
+                    "✓ Added $name to ${itemLoc.name}." +
                         if (takePhoto) " Take the phone away from the tag to open the camera." else " Tap another blank tag to add more.",
                     MessageKind.SUCCESS,
                 )
@@ -182,7 +217,10 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
             }
             is TagWriter.Result.Failed -> {
                 app.feedback.error()
-                say("Added $name to Homebox, but writing the tag failed: ${r.message} Tap a tag again to finish.", MessageKind.ERROR)
+                say(
+                    "Added $name to ${itemLoc.name} in Homebox, but writing the tag failed: ${r.message} Tap a blank tag again to finish it.",
+                    MessageKind.ERROR,
+                )
             }
         }
     }
@@ -195,7 +233,9 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
      * until the tag is out of range first.
      */
     private fun openCameraWhenTagRemoved(tag: Tag, request: PhotoRequest) {
-        viewModelScope.launch(Dispatchers.IO) {
+        // Only one photo at a time: an earlier one that never got the camera gets its Photo button back.
+        dropPendingPhoto()
+        waitJob = viewModelScope.launch(Dispatchers.IO) {
             val deadline = System.currentTimeMillis() + 120_000
             while (NfcTags.isPresent(tag)) {
                 if (System.currentTimeMillis() > deadline) {
@@ -205,8 +245,35 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 delay(250)
             }
-            _ui.update { it.copy(photoRequest = request) }
+            if (screenOpen) _ui.update { it.copy(photoRequest = request) } else setPhoto(request.itemKey, PhotoState.NONE, null)
         }
+    }
+
+    @Volatile private var waitJob: kotlinx.coroutines.Job? = null
+
+    /** Whether the Add items screen is showing (only then may the camera be opened). */
+    @Volatile private var screenOpen = false
+
+    fun screenShown() {
+        screenOpen = true
+    }
+
+    /** The screen is going away: don't open the camera later by surprise. */
+    fun screenGone() {
+        screenOpen = false
+        dropPendingPhoto()
+    }
+
+    /** Cancels a photo that's waiting for the tag to go or for the camera to open. */
+    private fun dropPendingPhoto() {
+        waitJob?.cancel()
+        waitJob = null
+        val queued = _ui.value.photoRequest
+        _ui.update { it.copy(photoRequest = null) }
+        _ui.value.added.filter { it.photo == PhotoState.TAKING && it.key != awaiting?.itemKey }.forEach {
+            setPhoto(it.key, PhotoState.NONE, null)
+        }
+        queued?.file?.delete()
     }
 
     /** The request the camera is open for (kept here so it survives the screen being rebuilt). */
@@ -241,6 +308,7 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retakePhoto(item: AddedItem) {
+        dropPendingPhoto()
         setPhoto(item.key, PhotoState.TAKING, null)
         _ui.update { it.copy(photoRequest = PhotoRequest(item.key, photoFile(item.id))) }
     }
@@ -250,7 +318,14 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
         setPhoto(item.key, PhotoState.UPLOADING, null)
         viewModelScope.launch {
             val error = try {
-                withContext(Dispatchers.IO) { app.homebox.uploadPhoto(item.id, request.file) }
+                withContext(Dispatchers.IO) {
+                    val small = if (prefs.addPhotoSmaller) io.github.homeboxnfc.PhotoShrink.shrink(request.file) else null
+                    try {
+                        app.homebox.uploadPhoto(item.id, small ?: request.file)
+                    } finally {
+                        small?.delete()
+                    }
+                }
                 null
             } catch (e: HomeboxException) {
                 e.message
