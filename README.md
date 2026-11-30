@@ -15,8 +15,12 @@ An Android app for putting [Homebox](https://github.com/sysadminsmedia/homebox) 
   or leave it empty for a short automatic one like "Item 3f9c" to rename later. Tap one tag to add
   one item, or keep going for a batch. A switch opens the camera after each tag (once the tag is
   away from the phone), and the photo is added to the item in Homebox. Another switch, off by
-  default, scales photos to 2000 px before uploading, which is much quicker on weak Wi-Fi. This mode
-  needs a connection, since Homebox gives each new item its ID.
+  default, scales photos to 2000 px before uploading, which is much quicker on weak Wi-Fi.
+  Without a connection, items (and their photos) are queued and sent to Homebox when you're back
+  online. Homebox gives each item its ID, so until then the tag links to a Homebox search for the
+  tag's own ID, which finds the item once it's there. Fix tag, or Inventory with "fix tags" on,
+  swaps in the item's own link the next time you tap it. New items always go into a location
+  already in Homebox, since Add only adds items, never locations.
 - **Inventory**: scan a location tag (or pick a location), then scan item tags. Items Homebox already
   has at that location are marked verified. Items it had somewhere else are moved here, with an Undo
   button. Each scanned item gets today's date in a **Location verified** field, plus the NFC tag and

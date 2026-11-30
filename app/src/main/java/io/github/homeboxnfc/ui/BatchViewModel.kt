@@ -185,7 +185,7 @@ class BatchViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val url = read.url
-        val id = url?.let { app.homebox.parseEntityUrl(it)?.second }
+        val id = url?.let { app.store.parseTagUrl(it)?.second }
         val node = id?.let { store.view.value?.index?.get(it) }
         when {
             url == null -> {

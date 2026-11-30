@@ -245,6 +245,19 @@ def set_fields():
 check("PUT /entities/{id} sets custom text fields, keeps tags and parent", set_fields)
 
 
+# ---- Add items offline: tags link to a search for the tag's ID (HomeboxClient.findByNfcUid) --
+
+
+def search_by_uid():
+    # The app writes searchUrl() as <base>/items?q=<URL-encoded UID>, and finds the item the same way.
+    o = call("GET", "/entities?q=" + urllib.parse.quote_plus("04:A2:3B:1C:55:80:00") + "&pageSize=20")
+    need(isinstance(o.get("items"), list), "search response has no items")
+    need(any(x.get("id") == item_id for x in o["items"]), "search by the NFC Tag field's value didn't find the item")
+
+
+check("GET /entities?q=<tag ID> finds the item by its NFC Tag field", search_by_uid)
+
+
 def tagged_list():
     o = call("GET", f"/entities?tags={urllib.parse.quote(tag_id)}&page=1&pageSize=100")
     need(isinstance(o.get("items"), list) and "total" in o, "list response has no items/total")

@@ -71,9 +71,10 @@ class FindViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val index = app.store.view.value?.index
-        val id = read.url?.let { app.homebox.parseEntityUrl(it)?.second }
+        val id = read.url?.let { app.store.parseTagUrl(it)?.second }
         val name = id?.let { index?.get(it)?.name }
-        val target = _ui.value.target
+        // An item added offline may have been created since it was picked: use its real ID.
+        val target = _ui.value.target?.let { it.copy(id = app.store.realId(it.id)) }
 
         if (target == null) {
             say(

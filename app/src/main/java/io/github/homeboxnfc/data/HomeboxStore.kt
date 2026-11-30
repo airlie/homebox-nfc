@@ -64,6 +64,16 @@ class HomeboxStore(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val snapshotFile = File(context.filesDir, "snapshot.json")
     private val outboxFile = File(context.filesDir, "outbox.json")
+    /** Items added offline that have since been created: tag ID -> Homebox ID. */
+    private val createdFile = File(context.filesDir, "created.json")
+    private val created: MutableMap<String, String> = try {
+        createdFile.takeIf { it.exists() }?.let { f ->
+            val o = org.json.JSONObject(f.readText())
+            o.keys().asSequence().associateWith { o.getString(it) }.toMutableMap()
+        } ?: mutableMapOf()
+    } catch (e: Exception) {
+        mutableMapOf()
+    }
     private val lock = Any()
     /** Serializes all network work (sync and refresh) so they never interleave. */
     private val netMutex = Mutex()
@@ -108,6 +118,93 @@ class HomeboxStore(
     }
 
     val hasPending: Boolean get() = _outbox.value.any { it.error == null }
+
+    // ---- items added offline ------------------------------------------------------------
+
+    /** The Homebox ID of an item added offline, once it has been created; otherwise [id] unchanged. */
+    fun realId(id: String): String = uidOfPending(id)?.let { synchronized(lock) { created[it] } } ?: id
+
+    /** True while [id] is an item added offline that Homebox doesn't have yet. */
+    fun isPending(id: String): Boolean = realId(id).startsWith(PENDING)
+
+    /** The tag ID inside a [pendingId], or null. */
+    fun uidOfPending(id: String): String? = id.takeIf { it.startsWith(PENDING) }?.removePrefix(PENDING)
+
+    /**
+     * What a tag's link is for: (isLocation, id) for a link to an item or location page, or for
+     * a tag search link (written for items added offline). For those, the id is the item's real
+     * one once it exists, or its [pendingId] while it's still waiting to be sent. If neither is
+     * known on this phone (added from another phone, say), asks Homebox; call off the main thread.
+     */
+    fun parseTagUrl(url: String): Pair<Boolean, String>? {
+        homebox.parseEntityUrl(url)?.let { return it }
+        val uid = homebox.parseSearchUrl(url) ?: return null
+        // Waiting to be sent comes first: an older item for the same tag may have been deleted.
+        val pending = pendingId(uid)
+        if (_outbox.value.any { it.entityId == pending }) return false to pending
+        synchronized(lock) { created[uid] }?.let { return false to it }
+        val field = prefs.nfcFieldName.trim().ifBlank { null }
+        val found = field?.let {
+            try {
+                homebox.findByNfcUid(uid, it)
+            } catch (e: Exception) {
+                null
+            }
+        }
+        if (found != null) synchronized(lock) {
+            created[uid] = found
+            saveCreatedLocked()
+        }
+        return false to (found ?: pending)
+    }
+
+    /**
+     * Queues a new item added offline (its tag already holds [HomeboxClient.searchUrl]). It's
+     * created when Homebox is reachable, then gets the NFC tag and fields like any other.
+     */
+    fun queueCreate(uid: String, name: String, parentId: String, setFields: Map<String, String>, checkLostCreate: Boolean): String {
+        val id = pendingId(uid)
+        // Adding with this tag again means any item it was for before is gone or replaced.
+        synchronized(lock) {
+            if (created.remove(uid) != null) saveCreatedLocked()
+        }
+        enqueue(
+            newChange(
+                entityId = id,
+                entityName = name,
+                summary = "Added offline",
+                parentId = parentId,
+                addTag = prefs.nfcTagName,
+                setFields = setFields,
+            ).copy(createUid = uid, checkLostCreate = checkLostCreate)
+        )
+        return id
+    }
+
+    /**
+     * Adds a photo to an item added offline: it's uploaded right after the item is created.
+     * Returns false if that already happened (use [realId] and upload it now).
+     */
+    fun attachPhoto(pendingId: String, file: File): Boolean {
+        synchronized(lock) {
+            val c = _outbox.value.firstOrNull { it.entityId == pendingId && it.createUid != null } ?: return false
+            _outbox.value = _outbox.value.map { if (it.id == c.id) it.copy(photoPath = file.absolutePath) else it }
+            saveOutboxLocked()
+        }
+        syncSoon()
+        return true
+    }
+
+    /** True when the phone has no working internet connection, so there's no point trying Homebox. */
+    fun looksOffline(): Boolean {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        return !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun saveCreatedLocked() {
+        createdFile.writeText(org.json.JSONObject(created as Map<*, *>).toString())
+    }
 
     // ---- local edits --------------------------------------------------------------------
 
@@ -252,8 +349,8 @@ class HomeboxStore(
                     continue
                 }
                 try {
-                    send(next, tagIds)
-                    commit(next)
+                    val id = send(next, tagIds)
+                    commit(next, id)
                 } catch (e: HomeboxException) {
                     when {
                         e.kind == HomeboxException.Kind.NETWORK -> {
@@ -278,8 +375,47 @@ class HomeboxStore(
         }
     }
 
-    private fun send(c: Change, tagIds: MutableMap<String, String>) {
-        val info = homebox.entityInfo(c.entityId)
+    /** Sends [c] and returns the entity's Homebox ID (new, for an item added offline). */
+    private fun send(c: Change, tagIds: MutableMap<String, String>): String {
+        val uid = c.createUid ?: return c.entityId.also { update(c, it, tagIds) }
+        // Already created on an earlier attempt (its NFC Tag field holds the tag ID), or created
+        // online with the reply lost? Then use that one rather than making a duplicate.
+        val field = prefs.nfcFieldName.trim().ifBlank { null }
+        val parent = c.parentId ?: throw HomeboxException("No location for ${c.entityName}.")
+        // A remembered item may have been deleted in Homebox since (and the tag reused).
+        val id = synchronized(lock) { created[uid] }?.takeIf { stillInHomebox(it) }
+            ?: field?.let { homebox.findByNfcUid(uid, it) }
+            ?: (if (c.checkLostCreate) homebox.newChildNamed(parent, c.entityName, snapshot?.let { TreeIndex(it.roots) }) else null)
+            ?: homebox.createItem(c.entityName, parent)
+        synchronized(lock) {
+            created[uid] = id
+            saveCreatedLocked()
+        }
+        update(c, id, tagIds)
+        c.photoPath?.let { File(it) }?.takeIf { it.exists() }?.let { photo ->
+            val small = if (prefs.addPhotoSmaller) io.github.homeboxnfc.PhotoShrink.shrink(photo) else null
+            try {
+                homebox.uploadPhoto(id, small ?: photo)
+                photo.delete()
+            } catch (e: HomeboxException) {
+                // Without a connection, try the whole change again later (it finds the item, so no duplicate).
+                if (e.kind == HomeboxException.Kind.NETWORK) throw e
+            } finally {
+                small?.delete()
+            }
+        }
+        return id
+    }
+
+    private fun stillInHomebox(id: String): Boolean = try {
+        homebox.entityInfo(id)
+        true
+    } catch (e: HomeboxException) {
+        if (e.kind == HomeboxException.Kind.NOT_FOUND) false else throw e
+    }
+
+    private fun update(c: Change, entityId: String, tagIds: MutableMap<String, String>) {
+        val info = homebox.entityInfo(entityId)
         val addId = c.addTag?.let { name -> tagIds.getOrPut(name.lowercase()) { homebox.ensureTag(name) } }
         // Removing a tag that doesn't exist in Homebox is nothing to do, so don't create it.
         val removeId = c.removeTag?.let { homebox.findTag(it) }
@@ -288,7 +424,7 @@ class HomeboxStore(
         if (removeId != null) tags = tags - removeId
         val newTags = tags.takeIf { it != info.tagIds }
         val move = c.parentId?.takeIf { it != info.parentId }
-        if (move != null || newTags != null) homebox.patch(c.entityId, parentId = move, tagIds = newTags)
+        if (move != null || newTags != null) homebox.patch(entityId, parentId = move, tagIds = newTags)
 
         val fields = LinkedHashMap<String, String>()
         for ((k, v) in c.setFieldsIfEmpty) if (info.field(k).isNullOrBlank()) fields[k] = v
@@ -296,7 +432,7 @@ class HomeboxStore(
         val clear = c.clearFieldsIf.filter { (k, v) -> info.field(k)?.equals(v, ignoreCase = true) == true }.keys
         val name = c.namePrefix?.takeIf { !info.name.startsWith(it) }?.let { it + info.name }
         homebox.update(
-            c.entityId,
+            entityId,
             setFields = fields,
             clearFields = clear,
             name = name,
@@ -306,13 +442,23 @@ class HomeboxStore(
         )
     }
 
-    /** Homebox accepted [c]: drop it from the outbox and fold it into the saved data. */
-    private fun commit(c: Change) {
+    /**
+     * Homebox accepted [c] (for entity [id]): drop it from the outbox and fold it into the saved
+     * data. For an item added offline, later changes to it now use its real ID.
+     */
+    private fun commit(c: Change, id: String) {
         synchronized(lock) {
-            _outbox.value = _outbox.value.filterNot { it.id == c.id }
+            val done = c.copy(entityId = id, createUid = null)
+            _outbox.value = _outbox.value.filterNot { it.id == c.id }.map { o ->
+                if (id == c.entityId) o
+                else o.copy(
+                    entityId = if (o.entityId == c.entityId) id else o.entityId,
+                    parentId = if (o.parentId == c.entityId) id else o.parentId,
+                )
+            }
             saveOutboxLocked()
             snapshot = snapshot?.let { s ->
-                if (s.server == c.server) s.with(listOf(c)).also { snapshotFile.writeText(it.toJson()) } else s
+                if (s.server == c.server) s.with(listOf(done)).also { snapshotFile.writeText(it.toJson()) } else s
             }
         }
         recompute()
@@ -350,6 +496,11 @@ class HomeboxStore(
 
     companion object {
         private const val WORK_NAME = "homebox-sync"
+
+        /** Start of the placeholder ID of an item added offline, followed by its tag's ID. */
+        const val PENDING = "pending:"
+
+        fun pendingId(uid: String) = PENDING + uid
     }
 }
 

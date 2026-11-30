@@ -189,7 +189,7 @@ class InventoryViewModel(application: Application) : AndroidViewModel(applicatio
             say("That tag has no URL.", MessageKind.WARNING)
             return
         }
-        val parsed = app.homebox.parseEntityUrl(url)
+        val parsed = app.store.parseTagUrl(url)
         if (parsed == null) {
             app.feedback.error()
             say("Not a tag for this Homebox: $url", MessageKind.WARNING)

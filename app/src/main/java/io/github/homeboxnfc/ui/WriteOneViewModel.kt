@@ -99,7 +99,7 @@ class WriteOneViewModel(application: Application) : AndroidViewModel(application
             return
         }
         val url = read.url
-        val id = url?.let { app.homebox.parseEntityUrl(it)?.second }
+        val id = url?.let { app.store.parseTagUrl(it)?.second }
         val name = id?.let { app.store.view.value?.index?.get(it)?.name }
         say(
             when {

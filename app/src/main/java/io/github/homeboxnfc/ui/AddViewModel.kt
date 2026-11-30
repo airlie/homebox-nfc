@@ -21,7 +21,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
-enum class PhotoState { NONE, TAKING, UPLOADING, DONE, FAILED }
+enum class PhotoState { NONE, TAKING, UPLOADING, DONE, FAILED, QUEUED }
 
 data class AddedItem(
     val key: Long,
@@ -54,8 +54,11 @@ data class AddUi(
  * Add: tap a blank tag to create a new Homebox item in the chosen location, write the tag
  * for it, and optionally take its photo. Tap one tag to add one item, or keep tapping for a batch.
  *
- * Unlike the other modes this needs a connection: Homebox assigns the new item's ID, and the
- * tag can't be written without it.
+ * Without a connection, the new item is queued instead (it's created when Homebox is reachable),
+ * and its tag gets a search link for the tag's ID, since Homebox hasn't given it an ID yet. The
+ * search finds the item once it exists, and Fix tag (or Inventory) swaps in the item's own link.
+ * New items only go into locations, and only Homebox locations can be picked, so nothing added
+ * offline ever needs to hold another item before it has synced.
  */
 class AddViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as HomeboxNfcApplication
@@ -73,11 +76,6 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
      */
     @Volatile private var unwritten: Pending? = null
 
-    /**
-     * Creating it failed with a network error, but Homebox may have saved it and only the reply
-     * was lost. The next tap looks for it before creating another.
-     */
-    @Volatile private var maybeCreated: Pending? = null
     @Volatile private var armedOverwriteUid: String? = null
 
     private val _ui = MutableStateFlow(AddUi(photo = prefs.addPhoto, photoSmaller = prefs.addPhotoSmaller))
@@ -122,7 +120,7 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val view = store.view.value
-        val parsed = snap.url?.let { app.homebox.parseEntityUrl(it) }
+        val parsed = snap.url?.let { app.store.parseTagUrl(it) }
         if (parsed != null) {
             val (isLocationUrl, id) = parsed
             val node = view?.index?.get(id)
@@ -154,29 +152,18 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
 
         // Create the item, unless the last one is still waiting for its tag.
         val pending = unwritten ?: run {
-            maybeCreated?.let { lost ->
-                // Did the last create go through after all? Adopt it rather than making a duplicate.
-                val found = try {
-                    app.homebox.newChildNamed(lost.loc.id, lost.name, known = view?.index)
-                } catch (e: HomeboxException) {
-                    app.feedback.error()
-                    say("Adding needs a connection to Homebox. ${e.message}", MessageKind.ERROR)
-                    return
-                }
-                maybeCreated = null
-                if (found != null) return@run Pending(found, lost.name, lost.loc).also { unwritten = it }
-            }
             val name = _ui.value.name.trim().ifBlank { autoName(uid, view?.index) }
+            // No connection (or Homebox didn't answer): add it offline instead.
+            if (store.looksOffline()) return addOffline(tag, uid, name, loc, checkLostCreate = false)
             val id = try {
                 app.homebox.createItem(name, loc.id)
             } catch (e: HomeboxException) {
-                app.feedback.error()
                 if (e.kind == HomeboxException.Kind.NETWORK) {
-                    maybeCreated = Pending(null, name, loc)
-                    say("Adding needs a connection to Homebox. ${e.message}", MessageKind.ERROR)
-                } else {
-                    say("Couldn't add the item: ${e.message}", MessageKind.ERROR)
+                    // Homebox may have saved it and only the reply was lost: the queued create checks first.
+                    return addOffline(tag, uid, name, loc, checkLostCreate = true)
                 }
+                app.feedback.error()
+                say("Couldn't add the item: ${e.message}", MessageKind.ERROR)
                 return
             }
             Pending(id, name, loc).also { unwritten = it }
@@ -189,23 +176,7 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
             is TagWriter.Result.Written -> {
                 unwritten = null
                 writer.queueMark(id, name, r.uid, parentId = itemLoc.id)
-                app.feedback.success()
-                val key = keys.incrementAndGet()
-                val takePhoto = _ui.value.photo
-                val item = AddedItem(key, id, name, itemLoc.name, if (takePhoto) PhotoState.TAKING else PhotoState.NONE)
-                _ui.update {
-                    it.copy(
-                        name = "",
-                        added = (listOf(item) + it.added).take(100),
-                    )
-                }
-                app.speaker.speak(SpeakMode.ADD, name)
-                say(
-                    "✓ Added $name to ${itemLoc.name}." +
-                        if (takePhoto) " Take the phone away from the tag to open the camera." else " Tap another blank tag to add more.",
-                    MessageKind.SUCCESS,
-                )
-                if (takePhoto) openCameraWhenTagRemoved(tag, PhotoRequest(key, photoFile(id)))
+                added(tag, id, name, itemLoc, offline = false)
             }
             is TagWriter.Result.SameAsLast -> {
                 app.feedback.warning()
@@ -223,6 +194,53 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+    }
+
+    /**
+     * Adds the item without Homebox: writes a search link for the tag's ID, then queues the new
+     * item, which is created once Homebox is reachable.
+     */
+    private fun addOffline(tag: Tag, uid: String, name: String, loc: InvLocation, checkLostCreate: Boolean) {
+        val id = io.github.homeboxnfc.data.HomeboxStore.pendingId(uid)
+        when (val r = writer.write(tag, id, isLocation = false, name = name, force = true)) {
+            is TagWriter.Result.Written -> {
+                val fields = buildMap {
+                    prefs.nfcFieldName.trim().takeIf { it.isNotBlank() }?.let { put(it, r.uid) }
+                    prefs.verifiedFieldName.trim().takeIf { it.isNotBlank() }?.let { put(it, java.time.LocalDate.now().toString()) }
+                }
+                store.queueCreate(r.uid, name, loc.id, fields, checkLostCreate)
+                added(tag, id, name, loc, offline = true)
+            }
+            is TagWriter.Result.SameAsLast -> {
+                app.feedback.warning()
+                say("That's the tag you just wrote. Use a new blank tag.", MessageKind.WARNING)
+            }
+            is TagWriter.Result.ConfirmOverwrite -> {
+                app.feedback.warning()
+                say(r.message, MessageKind.WARNING)
+            }
+            is TagWriter.Result.Failed -> {
+                app.feedback.error()
+                say("Couldn't write the tag: ${r.message} Nothing was added. Tap a blank tag to try again.", MessageKind.ERROR)
+            }
+        }
+    }
+
+    /** The tag is written and the item is (or will be) in Homebox. */
+    private fun added(tag: Tag, id: String, name: String, loc: InvLocation, offline: Boolean) {
+        app.feedback.success()
+        val key = keys.incrementAndGet()
+        val takePhoto = _ui.value.photo
+        val item = AddedItem(key, id, name, loc.name, if (takePhoto) PhotoState.TAKING else PhotoState.NONE)
+        _ui.update { it.copy(name = "", added = (listOf(item) + it.added).take(100)) }
+        app.speaker.speak(SpeakMode.ADD, name)
+        say(
+            "✓ Added $name to ${loc.name}." +
+                (if (offline) " No connection, so it will be sent to Homebox when you're back online." else "") +
+                if (takePhoto) " Take the phone away from the tag to open the camera." else " Tap another blank tag to add more.",
+            MessageKind.SUCCESS,
+        )
+        if (takePhoto) openCameraWhenTagRemoved(tag, PhotoRequest(key, photoFile(id)))
     }
 
     // ---- photos ---------------------------------------------------------------------------
@@ -314,7 +332,14 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun upload(request: PhotoRequest) {
-        val item = _ui.value.added.firstOrNull { it.key == request.itemKey } ?: return
+        val found = _ui.value.added.firstOrNull { it.key == request.itemKey } ?: return
+        // Added offline and not created yet: the photo goes up right after the item is created.
+        if (store.isPending(found.id) && store.attachPhoto(found.id, request.file)) {
+            setPhoto(found.key, PhotoState.QUEUED, null)
+            say("Photo saved. It will be uploaded with ${found.name}. Tap another blank tag to add more.", MessageKind.SUCCESS)
+            return
+        }
+        val item = found.copy(id = store.realId(found.id))
         setPhoto(item.key, PhotoState.UPLOADING, null)
         viewModelScope.launch {
             val error = try {
@@ -347,7 +372,8 @@ class AddViewModel(application: Application) : AndroidViewModel(application) {
         s.copy(added = s.added.map { if (it.key == key) it.copy(photo = state, photoError = error) else it })
     }
 
-    private fun photoFile(id: String) = File(File(app.cacheDir, "photos").apply { mkdirs() }, "$id.jpg")
+    // In files, not cache: a photo for an item added offline may wait a while to be uploaded.
+    private fun photoFile(id: String) = File(File(app.filesDir, "photos").apply { mkdirs() }, "${id.replace(':', '-')}.jpg")
 
     private fun say(message: String, kind: MessageKind) = _ui.update { it.copy(message = message, messageKind = kind) }
 

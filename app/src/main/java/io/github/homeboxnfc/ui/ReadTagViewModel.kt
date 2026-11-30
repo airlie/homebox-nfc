@@ -95,7 +95,7 @@ class ReadTagViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        val entry = url?.let { app.homebox.parseEntityUrl(it) }?.let { (isLocation, id) ->
+        val entry = url?.let { app.store.parseTagUrl(it) }?.let { (isLocation, id) ->
             val index = app.store.view.value?.index
             val node = index?.get(id)
             TagEntry(
@@ -126,6 +126,15 @@ class ReadTagViewModel(application: Application) : AndroidViewModel(application)
 
     /** Asks Homebox for the entry's current details. Silent about failures beyond a short note. */
     private fun fetchLive(key: Long, id: String) {
+        if (app.store.isPending(id)) {
+            _reports.update { list ->
+                list.map { r ->
+                    if (r.key != key || r.entry == null) r
+                    else r.copy(entry = r.entry.copy(loading = false, liveError = "Added offline. It will be sent to Homebox when you're back online."))
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             val (info, error) = try {
                 withContext(Dispatchers.IO) { app.homebox.entityInfo(id) } to null

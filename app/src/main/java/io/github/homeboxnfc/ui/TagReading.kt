@@ -25,6 +25,8 @@ data class ReadTag(
  * Reads [tag] (on the NFC thread, while it's in the field). With [fix], also brings it up to
  * date in the same tap, keeping its other records:
  * - a link to a previous Homebox address (from Settings) is switched to the current address;
+ * - a search link (written for an item added offline) is swapped for the item's own link, once
+ *   the item is in Homebox;
  * - the app record (AAR) from Settings is added if the tag has a link but no AAR.
  * Without [fix], those are only reported in [ReadTag.problems]. Throws [TagException] if the
  * tag can't be read.
@@ -35,13 +37,17 @@ fun readTag(app: HomeboxNfcApplication, tag: Tag, fix: Boolean): ReadTag {
     val fixed = mutableListOf<String>()
     val problems = mutableListOf<String>()
 
-    val newUrl = app.homebox.currentAddressFor(oldUrl)
+    // A search link for an item that has since been created gets the item's own link.
+    val searched = app.homebox.parseSearchUrl(oldUrl)?.let { app.store.parseTagUrl(oldUrl)?.second }
+    val itemUrl = searched?.takeIf { !app.store.isPending(it) }?.let { app.homebox.entityUrl(it, false) }
+    val newUrl = itemUrl ?: app.homebox.currentAddressFor(oldUrl)
     val pkg = app.prefs.aarPackage.trim().ifBlank { null }
     val needsAar = pkg != null && !snap.hasAar(pkg)
     if (newUrl == null && !needsAar) return ReadTag(snap, oldUrl, fixed, problems)
 
     if (!fix) {
-        if (newUrl != null) problems += "It links to a previous Homebox address."
+        if (itemUrl != null) problems += "It has a search link from being added offline; the item's own link can replace it now."
+        else if (newUrl != null) problems += "It links to a previous Homebox address."
         if (needsAar) problems += "It doesn't have the app record ($pkg)."
         return ReadTag(snap, oldUrl, fixed, problems)
     }
@@ -56,7 +62,7 @@ fun readTag(app: HomeboxNfcApplication, tag: Tag, fix: Boolean): ReadTag {
     if (newUrl != null) {
         val swapped = NfcTags.replaceUrl(message, oldUrl, newUrl, snap.maxSize)
         if (swapped == null) {
-            problems += "The new Homebox address doesn't fit on the tag."
+            problems += if (itemUrl != null) "The item's link doesn't fit on the tag." else "The new Homebox address doesn't fit on the tag."
         } else {
             message = swapped
             url = newUrl
@@ -77,7 +83,7 @@ fun readTag(app: HomeboxNfcApplication, tag: Tag, fix: Boolean): ReadTag {
 
     return try {
         val back = NfcTags.write(tag, message)
-        if (url != oldUrl) fixed += "Updated the tag to the current Homebox address."
+        if (url != oldUrl) fixed += if (itemUrl != null) "Replaced the search link with the item's own link." else "Updated the tag to the current Homebox address."
         if (needsAar && back.hasAar(pkg!!)) fixed += "Added the app record."
         ReadTag(back.copy(techs = snap.techs), url, fixed, problems)
     } catch (e: TagException) {

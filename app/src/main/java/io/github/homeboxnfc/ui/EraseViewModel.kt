@@ -112,7 +112,7 @@ class EraseViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val index = app.store.view.value?.index
-        val entryId = snap.url?.let { app.homebox.parseEntityUrl(it)?.second }
+        val entryId = snap.url?.let { app.store.parseTagUrl(it)?.second }
         val node = entryId?.let { index?.get(it) }
         val name = node?.name ?: entryId?.let { "a Homebox entry not in the saved data" }
         val what = when {

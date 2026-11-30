@@ -36,13 +36,24 @@ data class Change(
     /** Record it as sold/given away: Sold to, and Sold date (yyyy-mm-dd). */
     val soldTo: String? = null,
     val soldDate: String? = null,
+    /**
+     * Added offline: create this item first (named [entityName], inside [parentId]). The value is
+     * the ID of its NFC tag, which also finds the item if an earlier attempt already created it.
+     * Until then [entityId] is a placeholder ([HomeboxStore.pendingId]).
+     */
+    val createUid: String? = null,
+    /** Creating it online failed with a dropped connection, so Homebox may already have it under its name. */
+    val checkLostCreate: Boolean = false,
+    /** A photo (file on the phone) to upload once the item exists. */
+    val photoPath: String? = null,
     /** Set when Homebox refused the change; it stays here until retried or discarded. */
     val error: String? = null,
 ) {
     /** Whether sending this would change anything. */
     val isEmpty: Boolean
         get() = parentId == null && addTag == null && setFields.isEmpty() && setFieldsIfEmpty.isEmpty() &&
-            removeTag == null && clearFieldsIf.isEmpty() && namePrefix == null && !archive && soldTo == null
+            removeTag == null && clearFieldsIf.isEmpty() && namePrefix == null && !archive && soldTo == null &&
+            createUid == null
 
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
@@ -61,6 +72,9 @@ data class Change(
         .put("archive", archive)
         .putOpt("soldTo", soldTo)
         .putOpt("soldDate", soldDate)
+        .putOpt("createUid", createUid)
+        .put("checkLostCreate", checkLostCreate)
+        .putOpt("photoPath", photoPath)
         .putOpt("error", error)
 
     companion object {
@@ -81,6 +95,9 @@ data class Change(
             archive = o.optBoolean("archive"),
             soldTo = o.optString("soldTo").ifBlank { null },
             soldDate = o.optString("soldDate").ifBlank { null },
+            createUid = o.optString("createUid").ifBlank { null },
+            checkLostCreate = o.optBoolean("checkLostCreate"),
+            photoPath = o.optString("photoPath").ifBlank { null },
             error = o.optString("error").ifBlank { null },
         )
 

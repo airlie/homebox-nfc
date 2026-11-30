@@ -27,7 +27,9 @@ class TagWriter(private val app: HomeboxNfcApplication) {
         val uid = NfcTags.uid(tag)
         if (uid == lastWrittenUid) return Result.SameAsLast
         val prefs = app.prefs
-        val url = app.homebox.entityUrl(entryId, isLocation)
+        // An item added offline has no Homebox ID yet: its tag gets a search for the tag's ID instead.
+        val realId = app.store.realId(entryId)
+        val url = app.store.uidOfPending(realId)?.let { app.homebox.searchUrl(it) } ?: app.homebox.entityUrl(realId, isLocation)
         val pkg = prefs.aarPackage.trim().ifBlank { null }
         var alreadyThere = false
         try {
@@ -36,11 +38,11 @@ class TagWriter(private val app: HomeboxNfcApplication) {
             alreadyThere = snap.message?.toByteArray()?.contentEquals(message.toByteArray()) == true
             val existing = snap.url
             // A link to this same entry (even at a previous Homebox address) is fine to replace without asking.
-            val sameEntry = existing != null && app.homebox.parseEntityUrl(existing)?.second == entryId
+            val sameEntry = existing != null && app.store.parseTagUrl(existing)?.second.let { it == entryId || it == realId }
             if (!force && !alreadyThere && existing != null && !sameEntry && uid != armedOverwriteUid) {
                 armedOverwriteUid = uid
-                val what = if (app.homebox.isHomeboxUrl(existing)) {
-                    val id = app.homebox.parseEntityUrl(existing)?.second
+                val what = if (app.homebox.isHomeboxUrl(existing) && app.homebox.parseSearchUrl(existing) == null) {
+                    val id = app.store.parseTagUrl(existing)?.second
                     id?.let { app.store.view.value?.index?.get(it)?.name }?.let { "the tag for $it" } ?: "a different Homebox entry"
                 } else {
                     existing

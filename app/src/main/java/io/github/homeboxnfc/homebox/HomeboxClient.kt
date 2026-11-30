@@ -60,10 +60,29 @@ class HomeboxClient(
     fun entityUrl(id: String, isLocation: Boolean): String =
         "$baseUrl/${if (isLocation) "location" else "item"}/$id"
 
-    /** The current or previous address [url] belongs to, if it links to an item or location page. */
+    /**
+     * Link to Homebox's search for an NFC tag's ID. Written to tags for items added offline: it
+     * finds the item once it has been created (the ID is in its NFC Tag field), and the app swaps
+     * it for the item's own link later.
+     */
+    fun searchUrl(uid: String): String = "$baseUrl/items?q=${enc(uid)}"
+
+    /** The current or previous address [url] belongs to, if it links to an item or location page (or a tag search). */
     private fun baseOf(url: String): String? = (listOf(baseUrl) + prefs.previousBases)
         .filter { it.isNotBlank() }
-        .firstOrNull { url.startsWith("$it/item/", ignoreCase = true) || url.startsWith("$it/location/", ignoreCase = true) }
+        .firstOrNull {
+            url.startsWith("$it/item/", ignoreCase = true) || url.startsWith("$it/location/", ignoreCase = true) ||
+                url.startsWith("$it/items?q=", ignoreCase = true)
+        }
+
+    /** The tag ID in a [searchUrl] link on this Homebox (current or a previous address), or null. */
+    fun parseSearchUrl(url: String): String? {
+        val base = baseOf(url) ?: return null
+        val rest = url.substring(base.length)
+        if (!rest.startsWith("/items?q=", ignoreCase = true)) return null
+        val q = rest.substring("/items?q=".length).substringBefore('&').substringBefore('#')
+        return java.net.URLDecoder.decode(q, "UTF-8").trim().takeIf { it.isNotEmpty() }
+    }
 
     /** True if [url] points at an item or location page on this Homebox (current or a previous address). */
     fun isHomeboxUrl(url: String): Boolean = baseOf(url) != null
@@ -180,9 +199,24 @@ class HomeboxClient(
     /** The parts of an entity this app cares about. */
     fun entityInfo(id: String): EntityInfo = EntityInfo.from(getEntity(id))
 
+    /**
+     * The entity whose [field] holds the tag ID [uid] (an item added offline, once created), or
+     * null. Uses Homebox's search, which looks in custom fields, then checks the field exactly.
+     */
+    fun findByNfcUid(uid: String, field: String): String? {
+        val o = JSONObject(call("GET", "/entities?q=${enc(uid)}&pageSize=20"))
+        val items = o.optJSONArray("items") ?: return null
+        for (i in 0 until items.length()) {
+            val id = items.getJSONObject(i).optString("id").ifBlank { null } ?: continue
+            if (entityInfo(id).field(field)?.equals(uid, ignoreCase = true) == true) return id
+        }
+        return null
+    }
+
     /** Parses ".../item/<id>" or ".../location/<id>" on this server into (isLocation, id). */
     fun parseEntityUrl(url: String): Pair<Boolean, String>? {
         val base = baseOf(url) ?: return null
+        if (parseSearchUrl(url) != null) return null
         val parts = url.substring(base.length + 1).substringBefore('?').substringBefore('#').split('/')
         val id = parts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: return null
         return parts[0].equals("location", ignoreCase = true) to id

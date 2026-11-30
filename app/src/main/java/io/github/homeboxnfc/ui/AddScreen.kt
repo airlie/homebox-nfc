@@ -43,6 +43,8 @@ fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
         }
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
+    // Items added offline that haven't been sent yet.
+    val waiting by app.store.outbox.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     // Camera: started whenever the view model asks for a photo.
@@ -82,7 +84,8 @@ fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
                 supportingText = { Text("Leave empty for a short name like \"Item 3f9c\" that you can change in Homebox later.") },
             )
             Text(
-                "Adding needs a connection to Homebox, since Homebox gives each new item its ID.",
+                "Works offline too: items are sent to Homebox when you're back online. Until then their tags " +
+                    "link to a Homebox search for the tag, and Fix tag or Inventory swaps in the item's own link later.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
@@ -110,7 +113,8 @@ fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
                                 PhotoState.UPLOADING -> " · uploading photo…"
                                 PhotoState.DONE -> " · photo added"
                                 PhotoState.FAILED -> " · photo failed: ${item.photoError}"
-                            },
+                                PhotoState.QUEUED -> if (waiting.any { it.entityId == item.id }) " · photo waiting" else " · photo added"
+                            } + if (waiting.any { it.entityId == item.id }) " · waiting to be sent" else "",
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
@@ -121,7 +125,9 @@ fun AddScreen(app: HomeboxNfcApplication, vm: AddViewModel = viewModel()) {
                     }
                     TextButton(onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(app.homebox.entityUrl(item.id, false))))
+                            val id = app.store.realId(item.id)
+                            val url = app.store.uidOfPending(id)?.let { app.homebox.searchUrl(it) } ?: app.homebox.entityUrl(id, false)
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         }
                     }) { Text("Open") }
                 }
