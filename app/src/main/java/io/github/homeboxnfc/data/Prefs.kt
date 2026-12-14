@@ -99,6 +99,11 @@ class Prefs(context: Context) {
     /** A version the user chose "Not now" for: the home screen card stays hidden for it. */
     var updateDismissed by string("updateDismissed", "")
 
+    /** When the app's Homebox API key or session expires (0 = not known), in ms. */
+    var homeboxLoginExpires by long("homeboxLoginExpires", 0L)
+    /** Homebox answered 401 to the saved login: it has expired or been revoked. */
+    var homeboxLoginRejected by bool("homeboxLoginRejected", false)
+
     /** Keep the screen in portrait instead of following the phone's rotation. */
     var lockPortrait by bool("lockPortrait", true)
 

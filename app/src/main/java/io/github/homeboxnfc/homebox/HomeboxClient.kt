@@ -31,6 +31,9 @@ class HomeboxException(message: String, val kind: Kind = Kind.OTHER) : Exception
     val needsUser: Boolean get() = kind == Kind.NOT_CONFIGURED || kind == Kind.NEEDS_LOGIN || kind == Kind.ACCESS_BLOCKED
 }
 
+/** How long the app's Homebox API key lasts. It can be revoked in Homebox at any time. */
+private const val API_KEY_DAYS = 5L * 365
+
 /** A node from /entities/tree. [type] is "location" or "item". */
 data class TreeNode(
     val id: String,
@@ -96,6 +99,17 @@ class HomeboxClient(
 
     val hasToken: Boolean get() = !secrets[SecretStore.HOMEBOX_TOKEN].isNullOrBlank()
 
+    /** A login is saved and Homebox hasn't turned it down, nor has it passed its expiry date. */
+    val loginWorks: Boolean
+        get() = hasToken && !prefs.homeboxLoginRejected &&
+            prefs.homeboxLoginExpires.let { it == 0L || it > System.currentTimeMillis() }
+
+    private fun saveLogin(token: String, expiresAt: String?) {
+        secrets[SecretStore.HOMEBOX_TOKEN] = token
+        prefs.homeboxLoginRejected = false
+        prefs.homeboxLoginExpires = expiresAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
+    }
+
     // ---- auth ---------------------------------------------------------------------------
 
     fun status(): JSONObject = JSONObject(call("GET", "/status", auth = false))
@@ -113,17 +127,23 @@ class HomeboxClient(
             .put("username", username)
             .put("password", password)
             .put("stayLoggedIn", true)
-        val session = JSONObject(call("POST", "/users/login", body, auth = false)).optString("token")
+        val reply = JSONObject(call("POST", "/users/login", body, auth = false))
+        val session = reply.optString("token")
         if (session.isBlank()) throw HomeboxException("Homebox didn't return a login token.")
-        secrets[SecretStore.HOMEBOX_TOKEN] = session
+        saveLogin(session, reply.optString("expiresAt").ifBlank { null })
 
         return try {
+            // Homebox makes API keys expire after 30 days unless told otherwise.
+            val expires = java.time.Instant.now().plus(java.time.Duration.ofDays(API_KEY_DAYS)).toString()
             val created = JSONObject(
-                call("POST", "/users/self/api-keys", JSONObject().put("name", "homebox-nfc (${Build.MODEL})"))
+                call(
+                    "POST", "/users/self/api-keys",
+                    JSONObject().put("name", "homebox-nfc (${Build.MODEL})").put("expiresAt", expires),
+                )
             )
             val apiKey = created.optString("token")
             if (apiKey.isNotBlank()) {
-                secrets[SecretStore.HOMEBOX_TOKEN] = apiKey
+                saveLogin(apiKey, created.optString("expiresAt").ifBlank { null })
                 "Logged in (using an API key named \"homebox-nfc (${Build.MODEL})\")"
             } else {
                 "Logged in (session token)"
@@ -133,12 +153,12 @@ class HomeboxClient(
         }
     }
 
-    fun setApiKey(key: String) {
-        secrets[SecretStore.HOMEBOX_TOKEN] = key.trim()
-    }
+    fun setApiKey(key: String) = saveLogin(key.trim(), null)
 
     fun logout() {
         secrets[SecretStore.HOMEBOX_TOKEN] = null
+        prefs.homeboxLoginRejected = false
+        prefs.homeboxLoginExpires = 0L
     }
 
     /** Returns the logged-in user's name; a cheap end-to-end check of URL, access and auth. */
@@ -410,6 +430,7 @@ class HomeboxClient(
             if (r.code == 404) throw HomeboxException("Not found in Homebox (it may have been deleted).", HomeboxException.Kind.NOT_FOUND)
             if (r.code == 401) {
                 throw if (auth) {
+                    prefs.homeboxLoginRejected = true
                     HomeboxException("Homebox login expired. Log in again in Settings.", HomeboxException.Kind.NEEDS_LOGIN)
                 } else {
                     HomeboxException("Homebox rejected the username or password.", HomeboxException.Kind.NEEDS_LOGIN)
