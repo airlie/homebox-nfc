@@ -60,7 +60,7 @@ fun SettingsScreen(activity: Activity, app: HomeboxNfcApplication, openWebLogin:
     var username by remember { mutableStateOf(prefs.username) }
     var password by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
-    var loggedIn by remember { mutableStateOf(homebox.hasToken) }
+    var loggedIn by remember { mutableStateOf(homebox.loginWorks) }
     var openWith by remember {
         mutableStateOf(
             when (prefs.aarPackage.trim()) {
@@ -204,10 +204,16 @@ fun SettingsScreen(activity: Activity, app: HomeboxNfcApplication, openWebLogin:
         Section("Homebox login")
         if (loggedIn) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Logged in", Modifier.weight(1f))
+                Text(
+                    prefs.homeboxLoginExpires.takeIf { it > 0 }?.let { "Logged in until " + whenText(app, it) } ?: "Logged in",
+                    Modifier.weight(1f),
+                )
                 OutlinedButton(onClick = { homebox.logout(); loggedIn = false }) { Text("Log out") }
             }
         } else {
+            if (homebox.hasToken) {
+                Hint("Homebox no longer accepts this phone's login: it has expired or was revoked. Log in again.")
+            }
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it; prefs.username = it.trim() },

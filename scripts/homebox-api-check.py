@@ -18,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timedelta, timezone
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://localhost:7745").rstrip("/") + "/api/v1"
 USER = sys.argv[2] if len(sys.argv) > 2 else "demo@example.com"
@@ -89,8 +90,11 @@ def login():
     s = call("POST", "/users/login", {"username": USER, "password": PASSWORD, "stayLoggedIn": True}, auth=False)
     need(s.get("token"), "login returned no token")
     token = s["token"]
-    k = call("POST", "/users/self/api-keys", {"name": "homebox-nfc api check"})
+    # The app asks for a 5-year key: Homebox's default is only 30 days.
+    want = (datetime.now(timezone.utc) + timedelta(days=5 * 365)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    k = call("POST", "/users/self/api-keys", {"name": "homebox-nfc api check", "expiresAt": want})
     need(k.get("token"), "API key creation returned no token")
+    need(str(k.get("expiresAt", "")).startswith(want[:10]), f"API key expiresAt is {k.get('expiresAt')}, asked for {want}")
     token = k["token"]  # the app uses the API key from here on
 
 

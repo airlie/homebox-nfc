@@ -118,7 +118,7 @@ internal fun cloudflareSignInText(app: HomeboxNfcApplication): String {
     return "Signed in until " + whenText(app, exp)
 }
 
-private fun whenText(app: HomeboxNfcApplication, time: Long): String {
+internal fun whenText(app: HomeboxNfcApplication, time: Long): String {
     val flags = if (DateUtils.isToday(time)) DateUtils.FORMAT_SHOW_TIME
     else DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH
     return DateUtils.formatDateTime(app, time, flags)
@@ -167,7 +167,8 @@ internal fun AccessBanner(app: HomeboxNfcApplication, signIn: () -> Unit, openSe
                 Text(headline, style = MaterialTheme.typography.titleSmall)
                 Text(detail, style = MaterialTheme.typography.bodySmall)
             }
-            if (cookieMode) Button(onClick = signIn) { Text("Sign in") }
+            // Cloudflare's sign-in can't fix a Homebox login that has expired: that's in Settings.
+            if (cookieMode && (cookieExpired || !app.prefs.homeboxLoginRejected)) Button(onClick = signIn) { Text("Sign in") }
             else TextButton(onClick = openSettings) { Text("Settings") }
         }
     }

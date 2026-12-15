@@ -163,8 +163,10 @@ normal Access login.
 ## Homebox login
 
 Log in with your Homebox username and password once. The app doesn't store the password. It creates a
-Homebox API key named `homebox-nfc (<phone model>)`, which you can revoke from your Homebox profile.
-You can also paste an API key you created yourself.
+Homebox API key named `homebox-nfc (<phone model>)`, valid for 5 years (Homebox's default is 30
+days), which you can revoke from your Homebox profile. Settings shows when it runs out. You can also
+paste an API key you created yourself. If Homebox stops accepting the login, Settings shows the login
+form again.
 
 ## Installing
 
