@@ -9,7 +9,10 @@ val signingKeystore: String? = System.getenv("SIGNING_KEYSTORE_PATH")
 
 android {
     namespace = "io.github.homeboxnfc"
-    compileSdk = 37
+    // Compose 1.13 (BOM 2026.11) needs API 37.1 to compile against.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "io.github.airlie.homeboxnfc"
@@ -53,7 +56,7 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
+    val composeBom = platform("androidx.compose:compose-bom:2026.11.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
